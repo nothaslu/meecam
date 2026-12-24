@@ -1,0 +1,10 @@
+# Local secrets: never commit
+.env*
+
+# Built for upload to Netlify by tools/make_deploy.py: rebuilt each time
+/deploy/
+
+# Test photos, and Python and macOS clutter
+_test/
+__pycache__/
+.DS_Store

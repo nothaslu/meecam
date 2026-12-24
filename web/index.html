@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MeeCam</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="Take a selfie and swap your head for your Meebit's.">
+<meta name="theme-color" content="#c6c6c3">
+<!-- The page may only talk to its own site and to the MeebCo CDN (for the Meebit models), so a photo cannot be sent anywhere. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self' blob: data: https://cdn.meebco.com; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg width="0" height="0" class="away" aria-hidden="true">
+  <symbol id="i-camera" viewBox="0 0 24 24"><path d="M8.6 5.5 9.9 3.6h4.2l1.3 1.9h3.1a2.5 2.5 0 0 1 2.5 2.5v9.5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5V8a2.5 2.5 0 0 1 2.5-2.5z"/><circle cx="12" cy="12.6" r="3.7"/></symbol>
+  <symbol id="i-photo" viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="16" rx="3"/><circle cx="9" cy="9.3" r="1.6"/><path d="m4 17 4.6-4.4 3.6 3.3 3.2-2.9 5 4.6"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="i-again" viewBox="0 0 24 24"><path d="M4.5 5v5h5"/><path d="M5 10a7.6 7.6 0 1 1-.4 4.4"/></symbol>
+  <symbol id="i-save" viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.8 12 15.3l4.5-4.5M4.5 19.8h15"/></symbol>
+  <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 15V3.8M8 7.6l4-4 4 4M7.5 11H6.8A1.8 1.8 0 0 0 5 12.8v6.4A1.8 1.8 0 0 0 6.8 21h10.4a1.8 1.8 0 0 0 1.8-1.8v-6.4a1.8 1.8 0 0 0-1.8-1.8h-.7"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2.6"/><path d="M8.2 10.5V8a3.8 3.8 0 0 1 7.6 0v2.5"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 7h9M17.5 7H20M4 17h2.5M11 17h9"/><rect x="13" y="4.6" width="4.6" height="4.8" rx="1"/><rect x="6.4" y="14.6" width="4.6" height="4.8" rx="1"/></symbol>
+  <symbol id="i-head" viewBox="0 0 24 24"><rect x="4.5" y="4.5" width="15" height="15" rx="1.5"/><path d="M9 10.6v2M15 10.6v2"/></symbol>
+</svg>
+
+<main id="app" data-state="start">
+  <header id="top">
+    <button id="close" type="button" class="key" aria-label="Close"><svg><use href="#i-close"/></svg></button>
+    <p id="name">MeeCam</p>
+    <span class="holes" aria-hidden="true"></span>
+  </header>
+
+  <section id="stage" aria-label="Picture" tabindex="-1">
+    <canvas id="turn" aria-hidden="true"></canvas>
+    <div id="frame">
+      <video id="cam" playsinline muted aria-hidden="true"></video>
+      <canvas id="live" role="img" aria-label="Live camera with the Meebit head on you"></canvas>
+      <canvas id="picture" role="img" aria-label="Your selfie with the Meebit head"></canvas>
+      <img id="saved" alt="Your selfie with the Meebit head">
+      <div id="others"></div>
+      <div id="guide" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+    </div>
+    <p id="speed" hidden></p>
+    <p id="status" role="status" aria-live="polite"></p>
+    <button id="tag" type="button"><b></b></button>
+  </section>
+
+  <div id="grille" aria-hidden="true"></div>
+
+  <section id="dock" aria-label="Controls">
+    <div id="home">
+      <h1>Wear your Meebit’s head</h1>
+      <p id="note" role="alert"></p>
+      <p id="small"><svg><use href="#i-lock"/></svg>Your photos stay on this device</p>
+    </div>
+    <div id="ready" aria-hidden="true"><i class="lamp"></i>Ready</div>
+    <div id="tune">
+      <label for="size">Size</label>
+      <input id="size" type="range" min="0.8" max="1.5" step="0.01" value="1">
+      <button id="reset" type="button" class="key" disabled>Reset</button>
+    </div>
+
+    <div id="deck">
+      <button id="pics" type="button" class="side"><span class="face"><svg><use href="#i-photo"/></svg></span><span class="first">Choose a photo</span><span class="then">Photos</span></button>
+      <button id="again" type="button" class="side"><span class="face"><svg><use href="#i-again"/></svg></span><span id="again-text">Retake</span></button>
+      <button id="open" type="button" class="side red"><span class="face"><svg><use href="#i-camera"/></svg></span><span id="open-text">Open camera</span></button>
+      <button id="shoot" type="button" class="side red"><span class="face"><svg><use href="#i-camera"/></svg></span><span id="shoot-text">Take a selfie</span></button>
+      <button id="shutter" type="button" class="side red" disabled><span class="face"></span>Take photo</button>
+      <button id="save" type="button" class="side lit"><span class="face"><svg><use id="save-icon" href="#i-save"/></svg></span><span id="save-text">Save photo</span></button>
+      <button id="done" type="button" class="side"><span class="face"><svg><use href="#i-edit"/></svg></span>Back to editing</button>
+      <button id="mine" type="button" class="side"><span class="face"><img alt=""><svg><use href="#i-head"/></svg></span><span class="first">Change Meebit</span><span class="then">Meebit</span></button>
+    </div>
+  </section>
+
+  <input id="camera" class="away" type="file" accept="image/*" capture="user" tabindex="-1" aria-hidden="true">
+  <input id="library" class="away" type="file" accept="image/*" tabindex="-1" aria-hidden="true">
+</main>
+
+<dialog id="sheet" aria-labelledby="sheet-title">
+  <form id="pick" novalidate>
+    <header>
+      <h2 id="sheet-title" tabindex="-1">Choose your Meebit</h2>
+      <button id="sheet-close" type="button" class="key" aria-label="Close"><svg><use href="#i-close"/></svg></button>
+    </header>
+    <div id="recent" role="group" aria-label="Used before"></div>
+    <label for="token">Meebit number, 1 to 20000</label>
+    <div class="row">
+      <span aria-hidden="true">#</span>
+      <input id="token" inputmode="numeric" pattern="[0-9]*" maxlength="5" autocomplete="off" enterkeyhint="go" aria-describedby="oops">
+      <button id="use" type="submit" class="side red"><span class="face"><span>Use</span></span></button>
+    </div>
+    <p id="oops" role="alert"></p>
+    <p class="permission">Use a Meebit you own or have permission to use.</p>
+  </form>
+</dialog>
+<script type="module" src="src/app.js"></script>
+</body>
+</html>
