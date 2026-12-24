@@ -10,6 +10,20 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self' blob: data: https://cdn.meebco.com; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
+<!-- everything the first screen needs, fetched at once instead of one after the other -->
+<link rel="preconnect" href="https://cdn.meebco.com" crossorigin>
+<link rel="modulepreload" href="src/app.js">
+<link rel="modulepreload" href="src/face.js">
+<link rel="modulepreload" href="src/meebit.js">
+<link rel="modulepreload" href="src/swap.js">
+<link rel="modulepreload" href="src/live.js">
+<link rel="modulepreload" href="src/booth.js">
+<link rel="modulepreload" href="src/click.js">
+<link rel="modulepreload" href="src/masks.js">
+<link rel="modulepreload" href="vendor/three/three.module.js">
+<link rel="modulepreload" href="vendor/three/GLTFLoader.js">
+<link rel="modulepreload" href="vendor/three/BufferGeometryUtils.js">
+<link rel="modulepreload" href="vendor/three/meshopt_decoder.module.js">
 </head>
 <body>
 <svg width="0" height="0" class="away" aria-hidden="true">

@@ -186,8 +186,10 @@ let waiting = 0, later = 0;
 function show() {
   drop();
   if (!waiting) waiting = requestAnimationFrame(() => { waiting = 0; if (swap) paint(swap.compose(stage, head, { ...look, longest: SCREEN_MAX })); });
-  clearTimeout(later); later = setTimeout(makeFile, 350);        // have the big one ready before Save is pressed
+  clearTimeout(later); fileSoon();
 }
+/** Have the big one ready before Save is pressed, but not while a finger is still moving the head. */
+function fileSoon() { later = setTimeout(() => { if (fingers.size) fileSoon(); else makeFile(); }, 350); }
 function drop() { file = null; fileFor++; clearTimeout(later); }
 function makeFile() {
   const mine = fileFor, s = swap; if (!s) return Promise.resolve(null);

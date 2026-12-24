@@ -24,12 +24,13 @@ Add `?speed` to the address to see how many pictures a second the live camera ma
 
 | File | What it does |
 |---|---|
-| `web/src/face.js` | MediaPipe finds the face and its pose, and sorts pixels into hair, skin, clothes and background |
+| `web/src/face.js` | Asks the two workers below for the face and its pose, and for the pixels sorted into hair, skin, clothes and background. Where a browser can't do that in a worker, the page does it itself |
+| `web/src/find.js` | Worker that finds the face (MediaPipe) |
 | `web/src/meebit.js` | Loads a Meebit by number from the MeebCo CDN and keeps only what hangs on the head bone |
 | `web/src/swap.js` | Places the head, reads the light off the face, keeps raised hands in front, adds the shadow |
 | `web/src/fill.js` | Paints over the real head and hair with matching patches from the rest of the photo |
 | `web/src/live.js` | The live camera: finds the face in every frame, steadies the pose, draws the head, hands one frame to the photo version when the shutter is pressed |
-| `web/src/sort.js` | Worker that sorts the pixels, for photos and for the live view |
+| `web/src/sort.js` | Worker that sorts the pixels (MediaPipe), for photos and for the live view |
 | `web/src/masks.js` | Maths on masks, shared by the page and the worker |
 | `web/src/app.js` | The screens and buttons: start, live camera, finished photo, choosing a Meebit, drag, pinch, save |
 | `web/src/booth.js` | The Meebit's head in small rounded squares, like an old handheld console, on the device's screen when the app opens (#8506 until you pick another), and the small Meebit portraits on the keys |
@@ -44,8 +45,10 @@ photo, Escape goes back. The phone's back button goes to the first screen.
 
 Handy numbers in `swap.js`: `SIZE` (how big the head is), `CHIN` (where it sits).
 
-The live view is a mirror, the finished photo is not (like the iPhone camera). Slower phones adapt by themselves: the
-face finder moves to the graphics chip if that is quicker and agrees, then the live picture gets smaller.
+The live view is a mirror, the finished photo is not (like the iPhone camera). Every picture is drawn together with the
+head that was found in it, so the head never trails behind. The page itself only draws; finding faces and sorting pixels
+happen in workers, so buttons and picture keep moving. Slower phones adapt by themselves: the face finder moves to the
+graphics chip if that is quicker and agrees (tried out in a worker of its own), then the live picture gets smaller.
 
 ## Privacy
 

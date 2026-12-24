@@ -2,10 +2,10 @@
 // The shutter hands one full-size frame to the photo version (swap.js), which also removes hair and paints the gap.
 import * as THREE from '../vendor/three/three.module.js';
 import { faceFollower, quickFollower, sortLive, headAndShoulders, makeCanvas } from './face.js';
-import { FOV, SIZE, CHIN, readLight } from './swap.js';
+import { FOV, SIZE, CHIN, lightIn } from './swap.js';
 import { clamp } from './masks.js';
 
-const PROBE = 480;                       // the face finder looks at a small copy of the frame
+const NEAR = 360, FAR = 480;             // the face finder looks at a small copy of the frame: a face that fills a good part of it needs fewer pixels
 const SORT = 256;                        // the masks of hands and shoulders are this fine
 const SIZES = [1280, 960, 720];          // longest side of the live picture; slower phones step down
 const TAN = Math.tan(FOV * Math.PI / 360);
@@ -39,7 +39,7 @@ export class Live {
   /** head(): the Meebit to draw, or null. onFace(yes) when the face is found or lost, onEnd(error) when the camera stops by itself. */
   constructor({ stage, video, canvas, head, onFace, onEnd }) {
     Object.assign(this, { stage, video, canvas, head, onFace, onEnd, on: false, turn: 0, stats: {} });
-    this.g = canvas.getContext('2d'); this.probe = makeCanvas(1, 1); this.crop = makeCanvas(SORT, SORT);
+    this.g = canvas.getContext('2d'); this.shot = makeCanvas(1, 1); this.probe = makeCanvas(1, 1); this.crop = makeCanvas(SORT, SORT);
     this.dim = makeCanvas(1, 1); this.soft = makeCanvas(1, 1); this.body = makeCanvas(SORT, SORT);
     // what stays in front of the Meebit, drawn by the graphics chip in one go with the head
     this.front = new THREE.DataTexture(new Uint8Array(SORT * SORT * 4), SORT, SORT); this.front.minFilter = this.front.magFilter = THREE.LinearFilter;
@@ -75,7 +75,7 @@ export class Live {
     this.canvas.width = this.canvas.height = 1;             // until the first frame is ready the bare camera shows
     this.find = await faceFollower();
     if (late()) return false;
-    Object.assign(this, { on: true, pose: new SteadyPose(), M: null, face: null, seen: 0, shown: 0, last: 0, glow: null, lit: 0, mirrored: 0, began: 0, sorted: null, sorting: false, sortFails: 0, level: 0, wrong: 0, tried: false, usual: null, beat: [], stats: {} });
+    Object.assign(this, { on: true, looking: false, behind: false, pose: new SteadyPose(), M: null, face: null, seen: 0, shown: 0, last: 0, glow: null, lit: 0, mirrored: 0, began: 0, sorted: null, sorting: false, sortFails: 0, level: 0, wrong: 0, tried: false, beat: [], stats: {} });
     this.card.visible = this.rub.visible = false;
     this.stage.key.shadow.mapSize.set(1024, 1024); this.stage.key.shadow.map?.dispose(); this.stage.key.shadow.map = null;
     this.wait(); return true;
@@ -103,25 +103,40 @@ export class Live {
     else requestAnimationFrame(() => { if (this.on && this.video.currentTime === this.clock) this.wait(); else { this.clock = this.video.currentTime; go(); } });
   }
 
+  /** A new camera picture is there. If the last one is still being looked at, the newest one follows as soon as that is done. */
   frame() {
-    this.wait();
-    try { this.paint(performance.now()); this.wrong = 0; }
-    catch (e) { console.warn(e); if (this.usual) { this.find = this.usual; this.usual = null; } if (++this.wrong > 5) { this.stop(); this.onEnd(e); } }
+    this.wait(); if (!this.looking) { this.look(); return; }
+    this.behind = true; if (performance.now() - this.asked > 8000) this.find.quit?.();          // no answer any more: look() then finds another way
   }
 
-  paint(now) {
-    const v = this.video, vw = v.videoWidth, vh = v.videoHeight; if (!vw || !vh) return;
-    const dt = clamp((now - (this.last || now - 33)) / 1000, 0.008, 0.25); this.last = now;
-    const css = this.canvas.parentElement.getBoundingClientRect(), dpr = Math.min(3, devicePixelRatio || 1), fits = Math.min(css.width / vw, css.height / vh) * Math.max(vw, vh) * dpr;
-    const k = Math.min(1, SIZES[this.level] / Math.max(vw, vh), Math.max(480, Math.ceil(fits / 160) * 160) / Math.max(vw, vh)), W = Math.round(vw * k), H = Math.round(vh * k), g = this.g;
-    if (this.canvas.width !== W || this.canvas.height !== H) { this.canvas.width = W; this.canvas.height = H; this.sorted = null; this.pose = new SteadyPose(); }
-    g.drawImage(v, 0, 0, W, H);
+  /** Find the face in the newest camera picture, then draw that very picture with the head on it, so the head never trails behind. */
+  async look() {
+    const v = this.video, vw = v.videoWidth, vh = v.videoHeight, me = this.turn, now = performance.now(), { shot, probe } = this; if (!vw || !vh) return;
+    this.looking = true; this.behind = false; this.asked = now;
+    try {
+      const css = this.canvas.parentElement.getBoundingClientRect(), dpr = Math.min(3, devicePixelRatio || 1), fits = Math.min(css.width / vw, css.height / vh) * Math.max(vw, vh) * dpr;
+      const k = Math.min(1, SIZES[this.level] / Math.max(vw, vh), Math.max(480, Math.ceil(fits / 160) * 160) / Math.max(vw, vh)), W = Math.round(vw * k), H = Math.round(vh * k);
+      if (shot.width !== W || shot.height !== H) { shot.width = W; shot.height = H; }
+      shot.getContext('2d').drawImage(v, 0, 0, W, H);
+      const tall = this.face ? (this.face.box.y1 - this.face.box.y0) / H : 0, pk = Math.min(1, (tall > 0.3 ? NEAR : FAR) / Math.max(W, H)), pw = Math.round(W * pk), ph = Math.round(H * pk);
+      if (probe.width !== pw || probe.height !== ph) { probe.width = pw; probe.height = ph; }
+      probe.getContext('2d').drawImage(shot, 0, 0, pw, ph);
+      const came = this.came, seen = await this.find(probe, W, H, !this.glow || now - this.lit > 400 ? 240 : 0);
+      if (!this.on || me !== this.turn) return;
+      this.paint(seen, W, H, now, came); this.wrong = 0;
+    } catch (e) {
+      if (!this.on || me !== this.turn) return;
+      console.warn(e); if (++this.wrong > 5) { this.stop(); this.onEnd(e); return; }
+      this.find = await faceFollower().catch(() => this.find);
+      if (!this.on || me !== this.turn) return;
+    }
+    this.looking = false; if (this.behind) this.look();
+  }
 
-    // find the face in this very frame, so the head never trails behind the picture
-    const pk = Math.min(1, PROBE / Math.max(W, H)), pw = Math.round(W * pk), ph = Math.round(H * pk);
-    if (this.probe.width !== pw || this.probe.height !== ph) { this.probe.width = pw; this.probe.height = ph; }
-    this.probe.getContext('2d').drawImage(this.canvas, 0, 0, pw, ph);
-    const face = this.find(this.probe, W, H), t1 = performance.now();
+  paint({ face, ms, light }, W, H, now, came) {
+    const t0 = performance.now(), dt = clamp((now - (this.last || now - 33)) / 1000, 0.008, 0.25); this.last = now;
+    if (this.canvas.width !== W || this.canvas.height !== H) { this.canvas.width = W; this.canvas.height = H; this.sorted = null; this.pose = new SteadyPose(); }
+    this.g.drawImage(this.shot, 0, 0);
     if (face) {
       if (!this.face || now - this.seen > 400) this.pose = new SteadyPose();
       this.M = this.pose.next(face.matrix, dt, this.M || new THREE.Matrix4());
@@ -131,21 +146,21 @@ export class Live {
 
     const head = this.head(), want = this.face && head ? 1 : 0;
     this.shown = want > this.shown ? Math.min(1, this.shown + dt / 0.18) : Math.max(0, this.shown - (want ? 0 : dt / 0.18));
-    if (head && this.M && this.shown > 0) this.drawHead(head, W, H, now);
+    if (head && this.M && this.shown > 0) this.drawHead(head, W, H, now, light);
     if (face) this.sort(face, W, H);
-    this.pace(now, t1 - now, performance.now() - t1);
+    this.pace(now, ms, performance.now() - t0, came);
   }
 
-  drawHead(head, W, H, now) {
+  drawHead(head, W, H, now, light) {
     const { stage, M, g } = this, e = 1 - (1 - this.shown) ** 3;
-    if (this.face && (!this.glow || now - this.lit > 400)) {
-      const n = readLight(this.canvas, this.face, M, 240), o = this.glow, mix = (a, b) => a + (b - a) * 0.3; this.lit = now;
+    if (light) {
+      const n = lightIn(light, W, H, this.face, M), o = this.glow, mix = (a, b) => a + (b - a) * 0.3; this.lit = now;
       this.glow = !o ? n : { dir: o.dir.lerp(n.dir, 0.3).normalize(), side: mix(o.side, n.side), tint: o.tint.map((a, i) => mix(a, n.tint[i])), level: mix(o.level, n.level) };
     }
     const q = this.glow; if (!q) return;
     stage.place(head, M, 0.75 + 0.25 * e); stage.light(q.dir, q.side, q.tint, q.level);
     if (head.children.some(m => m.userData.metal)) {
-      if (!this.room || now - this.mirrored > 2000) { this.room = makeCanvas(128, 128); this.room.getContext('2d').drawImage(this.canvas, 0, 0, 128, 128); this.mirrored = now; }
+      if (!this.room || now - this.mirrored > 2000) { this.room = makeCanvas(128, 128); this.room.getContext('2d').drawImage(this.shot, 0, 0, 128, 128); this.mirrored = now; }
       stage.mirror(this.room, q.dir); stage.shine(q.level * 1.3);
     }
     const s = this.sorted, off = this.off ??= { x: 0, y: 0 };
@@ -181,8 +196,7 @@ export class Live {
     if (this.sorting || this.sortFails > 2 || !window.createImageBitmap) return;
     this.sorting = true; const me = this.turn, t0 = performance.now(), rect = headAndShoulders(face, W, H), at = this.centre();
     try {
-      // the canvas already shows the Meebit, so the crop comes from the camera itself; still the same frame
-      const k = this.video.videoWidth / W, x = this.crop.getContext('2d'); x.drawImage(this.video, rect.x * k, rect.y * k, rect.w * k, rect.h * k, 0, 0, SORT, SORT);
+      const x = this.crop.getContext('2d'); x.drawImage(this.shot, rect.x, rect.y, rect.w, rect.h, 0, 0, SORT, SORT);          // the canvas itself already shows the Meebit
       const p = face.points, inv = new THREE.Matrix4().fromArray(face.matrix).invert().elements;
       const cm = Math.hypot(p[10].x - p[152].x, p[10].y - p[152].y) / 17.7 || 1;
       const a = await sortLive(await createImageBitmap(this.crop), { rect, W, H, inv: Array.from(inv), tan: TAN, chin: p[152].y, cm, low: CHIN });
@@ -196,20 +210,20 @@ export class Live {
   }
 
   /** Count the pictures per second, and draw smaller ones if the phone can't keep up. */
-  pace(now, find, draw) {
+  pace(now, find, draw, came) {
     if (now - (this.began ||= now) < 1500) return;             // the first pictures are always slow
-    const b = this.beat; b.push({ at: now, came: this.came }); while (b.length > 1 && now - b[0].at > 2000) b.shift();
+    const b = this.beat; b.push({ at: now, came }); while (b.length > 1 && now - b[0].at > 2000) b.shift();
     const s = this.stats, mix = (a, x) => a === undefined ? x : a + (x - a) * 0.1; s.find = mix(s.find, find); s.draw = mix(s.draw, draw);
     const time = now - b[0].at, done = b.length - 1; s.fps = done ? done * 1000 / time : 0; s.size = `${this.canvas.width}x${this.canvas.height}`; s.camera = `${this.video.videoWidth}x${this.video.videoHeight}`;
     if (s.find > 22 && !this.tried && this.face) this.hurry(s.find);
     // a camera gives fewer pictures in the dark; only frames that were missed count as slow
-    s.missed = done ? (this.came === undefined ? Number(find + draw > 45) : 1 - done / Math.max(done, this.came - b[0].came)) : 0;
-    if (time > 1900 && s.fps < 19 && s.missed > 0.2 && this.level < SIZES.length - 1) { this.level++; b.length = 0; }
+    s.missed = done ? (came === undefined ? Number(Math.max(find, draw) > 45) : 1 - done / Math.max(done, came - b[0].came)) : 0;
+    if (time > 1900 && s.fps < 24 && s.missed > 0.2 && this.level < SIZES.length - 1) { this.level++; b.length = 0; }
   }
-  /** This phone takes long to find the face: see if its graphics chip does better. */
+  /** This phone takes long to find the face: see if its graphics chip does better. The picture keeps moving meanwhile. */
   async hurry(usual) {
     this.tried = true; const me = this.turn, c = makeCanvas(this.probe.width, this.probe.height); c.getContext('2d').drawImage(this.probe, 0, 0);
-    const find = await quickFollower(c, this.canvas.width, this.canvas.height, usual);
-    if (find && this.on && me === this.turn) { this.usual = this.find; this.find = find; this.beat.length = 0; this.stats.find = undefined; this.stats.chip = true; }
+    const find = await quickFollower(c, this.canvas.width, this.canvas.height, this.face, usual);
+    if (find && this.on && me === this.turn) { this.find = find; this.beat.length = 0; this.stats.find = undefined; this.stats.chip = true; }
   }
 }

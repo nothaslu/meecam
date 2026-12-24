@@ -1,83 +1,105 @@
 // Finds the face in a photo and separates hair, skin and clothes. Everything runs on the phone.
-import { FilesetResolver, FaceLandmarker, ImageSegmenter } from '../vendor/mediapipe/vision_bundle.mjs';
 import { resample, refine } from './masks.js';
 
 const at = p => new URL(p, import.meta.url).href;
-let files, landmarker, segmenter, sorter, mode = 'IMAGE';
-const fileset = () => (files ??= FilesetResolver.forVisionTasks(at('../vendor/mediapipe')));
+let files, landmarker, segmenter, mode = 'IMAGE';
+const load = () => (files ??= import('../vendor/mediapipe/vision_bundle.mjs').then(async v => ({ v, files: await v.FilesetResolver.forVisionTasks(at('../vendor/mediapipe')) })));
 
-const getLandmarker = () => (landmarker ??= fileset().then(f => FaceLandmarker.createFromOptions(f, {
+// The heavy work happens in workers, next to the page. Where a browser can't do that, the page does it itself with these two.
+const getLandmarker = () => (landmarker ??= load().then(({ v, files }) => v.FaceLandmarker.createFromOptions(files, {
   baseOptions: { modelAssetPath: at('../models/face_landmarker.task'), delegate: 'CPU' },
   runningMode: 'IMAGE', numFaces: 6, outputFacialTransformationMatrixes: true,
-})));
-const getSegmenter = () => (segmenter ??= fileset().then(f => ImageSegmenter.createFromOptions(f, {
+})).catch(e => { landmarker = files = undefined; throw e; }));
+const getSegmenter = () => (segmenter ??= load().then(({ v, files }) => v.ImageSegmenter.createFromOptions(files, {
   baseOptions: { modelAssetPath: at('../models/selfie_multiclass_256x256.tflite'), delegate: 'CPU' },
   runningMode: 'IMAGE', outputConfidenceMasks: true, outputCategoryMask: false,
-})));
+})).catch(e => { segmenter = files = undefined; throw e; }));
+
+/** A worker that answers questions. After it breaks down, ask() refuses, and the page does the work. */
+class Helper {
+  constructor(file) { this.file = file; this.no = 0; this.answers = new Map(); }
+  ask(msg, move = []) {
+    if (this.worker === null) return Promise.reject(new Error(`no worker ${this.file}`));
+    if (!this.worker) {
+      const w = this.worker = new Worker(new URL(this.file, import.meta.url)), { answers } = this;
+      w.onmessage = ({ data: d }) => { const a = answers.get(d.id); answers.delete(d.id); if (d.error) a?.no(new Error(d.error)); else a?.ok(d); };
+      w.onerror = e => { this.worker = null; for (const a of answers.values()) a.no(new Error(e.message || this.file)); answers.clear(); };
+    }
+    return new Promise((ok, no) => { const id = ++this.no; this.answers.set(id, { ok, no }); this.worker.postMessage({ ...msg, id }, move); });
+  }
+  end() { this.worker?.terminate(); this.worker = null; for (const a of this.answers.values()) a.no(new Error('ended')); this.answers.clear(); }
+}
+const finder = new Helper('./find.js'), sorter = new Helper('./sort.js');
 
 /** Start downloading the models early, so they are ready by the time the selfie is taken. */
-export async function warmUp() {
-  try { await Promise.all([getLandmarker(), ask({ kind: 'warm' }).catch(getSegmenter)]); }
-  catch (e) { landmarker = segmenter = files = undefined; throw e; }
-}
+export const warmUp = () => Promise.all([finder.ask({ kind: 'warm' }).catch(getLandmarker), sorter.ask({ kind: 'warm' }).catch(getSegmenter)]);
 
-// Sorting pixels takes a moment, so it happens in a worker. Browsers that can't do that sort photos on the page itself.
-let asked = 0; const answers = new Map();
-function ask(msg, move = []) {
-  if (sorter === null) return Promise.reject(new Error('no sorting worker'));
-  if (!sorter) {
-    sorter = new Worker(new URL('./sort.js', import.meta.url));
-    sorter.onmessage = ({ data: d }) => { const a = answers.get(d.id); answers.delete(d.id); if (d.error) a.no(new Error(d.error)); else a.ok(d); };
-    sorter.onerror = e => { sorter = null; for (const a of answers.values()) a.no(new Error(e.message || 'sorting worker')); answers.clear(); };
-  }
-  return new Promise((ok, no) => { const id = ++asked; answers.set(id, { ok, no }); sorter.postMessage({ ...msg, id }, move); });
-}
-
-/** Switch the face finder between single photos (up to 6 faces) and moving pictures (follows one face). */
+/** On the page: switch the face finder between single photos (up to 6 faces) and moving pictures (follows one face). */
 async function setMode(m) {
   const lm = await getLandmarker();
   if (mode !== m) { await lm.setOptions({ runningMode: m, numFaces: m === 'VIDEO' ? 1 : 6 }); mode = m; }
   return lm;
 }
 
-const asFace = (pts, matrix, W, H) => {
-  const points = pts.map(p => ({ x: p.x * W, y: p.y * H, z: p.z * W })), box = { x0: 1e9, y0: 1e9, x1: -1e9, y1: -1e9 };
-  for (const p of points) { box.x0 = Math.min(box.x0, p.x); box.y0 = Math.min(box.y0, p.y); box.x1 = Math.max(box.x1, p.x); box.y1 = Math.max(box.y1, p.y); }
-  return { points, matrix: Array.from(matrix.data), box };
+/** From parts of the picture to pixels. points: x, y, z of every point in a row. */
+const asFace = ({ points: q, matrix }, W, H) => {
+  const points = new Array(q.length / 3), box = { x0: 1e9, y0: 1e9, x1: -1e9, y1: -1e9 };
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i] = { x: q[i * 3] * W, y: q[i * 3 + 1] * H, z: q[i * 3 + 2] * W };
+    box.x0 = Math.min(box.x0, p.x); box.y0 = Math.min(box.y0, p.y); box.x1 = Math.max(box.x1, p.x); box.y1 = Math.max(box.y1, p.y);
+  }
+  return { points, matrix, box };
 };
-
-/** For the live camera: a function that finds the face in the next frame, or null. W, H: the size to give points in. */
-export const faceFollower = async () => follow(await setMode('VIDEO'));
-const follow = lm => {
-  let clock = 0;
-  return (frame, W, H) => {
-    clock = Math.max(clock + 1, performance.now());
-    const r = lm.detectForVideo(frame, clock);
-    return r.faceLandmarks.length ? asFace(r.faceLandmarks[0], r.facialTransformationMatrixes[0], W, H) : null;
-  };
-};
+const facesOf = r => r.faceLandmarks.map((pts, i) => ({ points: pts.flatMap(p => [p.x, p.y, p.z]), matrix: Array.from(r.facialTransformationMatrixes[i].data) }));
 
 /**
- * For slower phones: the same face finder on the graphics chip. usual: milliseconds the normal one takes.
- * Gives null unless it is clearly quicker and puts the face in the same place.
+ * For the live camera: a function that finds the face in the next frame. It gives { face, ms, light }: face is null when there is none;
+ * light is the picture `light` pixels long, for reading the light off it. W, H: the size to give points in.
+ * quit() ends a worker that no longer answers; ask for a new faceFollower() then.
+ */
+export async function faceFollower() {
+  try { await finder.ask({ kind: 'warm', live: true }); return follow(finder); }
+  catch (e) {
+    console.warn('finding faces on the page instead', e);
+    const lm = await setMode('VIDEO'); let clock = 0;
+    return async (frame, W, H, light) => {
+      const t0 = performance.now(), [f] = facesOf(lm.detectForVideo(frame, clock = Math.max(clock + 1, t0))), ms = performance.now() - t0;
+      return { face: f ? asFace(f, W, H) : null, ms, light: f && light ? pixels(frame, light) : null };
+    };
+  }
+}
+const follow = helper => Object.assign(async (frame, W, H, light = 0) => {
+  const picture = await createImageBitmap(frame), { faces: [f], ms, light: l } = await helper.ask({ kind: 'live', picture, light }, [picture]);
+  return { face: f ? asFace(f, W, H) : null, ms, light: l };
+}, { quit: () => helper.end() });
+
+/** The pixels of a picture, at most `longest` long. */
+export function pixels(photo, longest) {
+  const k = Math.min(1, longest / Math.max(photo.width, photo.height)), c = makeCanvas(photo.width * k, photo.height * k), g = c.getContext('2d', { willReadFrequently: true });
+  g.drawImage(photo, 0, 0, c.width, c.height); return g.getImageData(0, 0, c.width, c.height);
+}
+
+/**
+ * For slower phones: the same face finder on the graphics chip, tried out in a worker of its own so the picture keeps moving.
+ * face: where the normal one sees the face in this frame, usual: milliseconds it takes.
+ * Gives null unless the chip is clearly quicker and puts the face in the same place.
  */
 let chip;
-export async function quickFollower(frame, W, H, usual) {
+export async function quickFollower(frame, W, H, face, usual) {
+  if (chip === null) return null;
   try {
-    const lm = await (chip ??= fileset().then(f => FaceLandmarker.createFromOptions(f, {
-      baseOptions: { modelAssetPath: at('../models/face_landmarker.task'), delegate: 'GPU' },
-      runningMode: 'VIDEO', numFaces: 1, outputFacialTransformationMatrixes: true,
-    })));
-    const find = follow(lm), same = (await faceFollower())(frame, W, H); let a, ms;
-    for (let i = 0; i < 4; i++) { const t = performance.now(); a = find(frame, W, H); ms = performance.now() - t; }
-    if (!a || !same) return null;
-    const tall = same.box.y1 - same.box.y0, off = a.points.reduce((s, p, i) => s + Math.hypot(p.x - same.points[i].x, p.y - same.points[i].y), 0) / a.points.length / tall;
-    return ms < usual * 0.7 && off < 0.04 ? find : null;
-  } catch (e) { console.warn('no graphics chip for the face', e); return null; }
+    if (!chip) { chip = new Helper('./find.js'); await chip.ask({ kind: 'warm', live: true, chip: true }); }
+    const find = follow(chip); let a; for (let i = 0; i < 4; i++) a = await find(frame, W, H);
+    if (a.face) {
+      const tall = face.box.y1 - face.box.y0, off = a.face.points.reduce((s, p, i) => s + Math.hypot(p.x - face.points[i].x, p.y - face.points[i].y), 0) / a.face.points.length / tall;
+      if (a.ms < usual * 0.7 && off < 0.04) return find;
+    }
+  } catch (e) { console.warn('no graphics chip for the face', e); }
+  chip?.end(); chip = null; return null;
 }
 
 /** For the live camera: which pixels are hands in front of the face, and which are shoulders. See sort.js. */
-export const sortLive = (crop, about) => ask({ kind: 'live', crop, ...about }, [crop]);
+export const sortLive = (crop, about) => sorter.ask({ kind: 'live', crop, ...about }, [crop]);
 
 export function makeCanvas(w, h) {
   const c = document.createElement('canvas');
@@ -87,11 +109,13 @@ export function makeCanvas(w, h) {
 
 /** Every face in the photo, biggest first: { points: [{x,y,z}] in photo pixels, matrix: 16 numbers, box }. */
 export async function findFaces(photo) {
-  const lm = await setMode('IMAGE'), W = photo.width, H = photo.height;
+  const W = photo.width, H = photo.height;
   const k = Math.min(1, 1280 / Math.max(W, H)), small = makeCanvas(W * k, H * k);
   small.getContext('2d').drawImage(photo, 0, 0, small.width, small.height);
-  const r = lm.detect(small);
-  return r.faceLandmarks.map((pts, i) => asFace(pts, r.facialTransformationMatrixes[i], W, H))
+  let found;
+  try { const picture = await createImageBitmap(small); found = (await finder.ask({ kind: 'photo', picture }, [picture])).faces; }
+  catch (e) { console.warn('finding faces on the page instead', e); found = facesOf((await setMode('IMAGE')).detect(small)); }
+  return found.map(f => asFace(f, W, H))
     .sort((a, b) => (b.box.y1 - b.box.y0) * (b.box.x1 - b.box.x0) - (a.box.y1 - a.box.y0) * (a.box.x1 - a.box.x0));
 }
 
@@ -117,7 +141,7 @@ export async function sortPixels(photo, face) {
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(photo, rect.x, rect.y, rect.w, rect.h, 0, 0, N, N);
   const pixels = ctx.getImageData(0, 0, N, N);
-  const masks = await ask({ kind: 'photo', pixels }).then(d => d.masks, async e => {
+  const masks = await sorter.ask({ kind: 'photo', pixels }).then(d => d.masks, async e => {
     console.warn('sorting on the page instead', e);
     const r = (await getSegmenter()).segment(crop), m = r.confidenceMasks.map(m => resample(m.getAsFloat32Array(), m.width, m.height, N));
     r.close(); return refine(m, pixels.data, N, 6);

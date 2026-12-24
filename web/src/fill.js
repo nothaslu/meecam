@@ -74,6 +74,17 @@ function trustOf(hole, w, h) {
 
 function dist(L, x, y, sx, sy, best) {
   const { w, h, rgb } = L; let d = 0;
+  if (x >= R && y >= R && x < w - R && y < h - R) {          // nearly always: all of the patch is inside the picture
+    for (let v = -R; v <= R; v++) {
+      let a = ((y + v) * w + x - R) * 3, b = ((sy + v) * w + sx - R) * 3;
+      for (const end = a + (2 * R + 1) * 3; a < end; a += 3, b += 3) {
+        const p = rgb[a] - rgb[b], q = rgb[a + 1] - rgb[b + 1], r = rgb[a + 2] - rgb[b + 2];
+        d += p * p + q * q + r * r;
+      }
+      if (d >= best) return best;
+    }
+    return d;
+  }
   for (let v = -R; v <= R; v++) {
     const Y = y + v; if (Y < 0 || Y >= h) continue;
     for (let u = -R; u <= R; u++) {
@@ -116,19 +127,20 @@ function solve(levels) {
       if (s < 0) { const p = pool(i); s = p[(rnd() * p.length) | 0]; }
       nn[i] = s;
     }
-    const trust = trustOf(hole, w, h);
+    const trust = trustOf(hole, w, h), weight = new Float64Array(n);
     const vote = () => {
       const next = new Float32Array(n * 3), some = [];
       for (let q = 0; q < cells.length; q += 7) some.push(cost[cells[q]]);
       some.sort((a, b) => a - b);
       const loose = Math.max(60, some[some.length * 0.7 | 0] || 1);     // patches that fit much worse than most hardly count
+      for (const i of cells) weight[i] = trust[i] * Math.exp(-cost[i] / loose) + 1e-12;
       for (const i of cells) {
         if (!hole[i]) continue;
         const x = i % w, y = (i / w) | 0; let W = 0, r = 0, g = 0, b = 0;
         for (let v = -R; v <= R; v++) for (let u = -R; u <= R; u++) {
           const X = x + u, Y = y + v; if (X < 0 || Y < 0 || X >= w || Y >= h) continue;
           const c = Y * w + X, s = nn[c]; if (s < 0) continue;
-          const k = ((s / w | 0) - v) * w + (s % w) - u, q = trust[c] * Math.exp(-cost[c] / loose) + 1e-12;
+          const k = ((s / w | 0) - v) * w + (s % w) - u, q = weight[c];
           W += q; r += rgb[k * 3] * q; g += rgb[k * 3 + 1] * q; b += rgb[k * 3 + 2] * q;
         }
         if (W) { next[i * 3] = r / W; next[i * 3 + 1] = g / W; next[i * 3 + 2] = b / W; }

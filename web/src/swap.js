@@ -1,6 +1,6 @@
 // Puts a Meebit head where the real one was: works out the pose, the light, what to paint over and what stays in front.
 import * as THREE from '../vendor/three/three.module.js';
-import { makeCanvas, sortPixels } from './face.js';
+import { makeCanvas, sortPixels, pixels } from './face.js';
 import { clamp, step, boxBlur, dropSpecks } from './masks.js';
 
 export const FOV = 63;            // the camera MediaPipe assumes when it works out the pose of a face
@@ -47,7 +47,7 @@ export class Stage {
     const glow = g.createRadialGradient(x, y, 0, x, y, 40); glow.addColorStop(0, 'rgba(255,255,255,1)'); glow.addColorStop(0.35, 'rgba(255,255,255,.75)'); glow.addColorStop(1, 'rgba(255,255,255,0)');
     g.fillStyle = glow; g.fillRect(0, 0, 256, 128);
     const t = new THREE.CanvasTexture(c); t.mapping = THREE.EquirectangularReflectionMapping; t.colorSpace = THREE.SRGBColorSpace;
-    this.pmrem ??= new THREE.PMREMGenerator(this.gl); this.room?.dispose(); this.room = this.pmrem.fromEquirectangular(t); t.dispose();
+    this.pmrem ??= new THREE.PMREMGenerator(this.gl); this.room = this.pmrem.fromEquirectangular(t, this.room); t.dispose();
   }
   shine(level) {
     for (const m of this.head.children) {
@@ -67,7 +67,8 @@ export class Stage {
     this.key.intensity = P * level * (0.3 + 0.62 * side);
   }
   draw(w, h) {
-    this.gl.setSize(w, h, false); this.cam.aspect = w / h; this.cam.updateProjectionMatrix();
+    if (this.w !== w || this.h !== h) { this.w = w; this.h = h; this.gl.setSize(w, h, false); }
+    this.cam.aspect = w / h; this.cam.updateProjectionMatrix();
     this.gl.render(this.scene, this.cam);
     return this.gl.domElement;
   }
@@ -102,10 +103,10 @@ export class Swap {
 
   /** Where the pixel (x, y) of the photo lands on a flat card through the middle of the head, in centimetres. */
   card() {
-    const inv = this.M.clone().invert(), eye = new THREE.Vector3(0, 0, 0).applyMatrix4(inv), t = Math.tan(FOV * Math.PI / 360), d = new THREE.Vector3(), z = 0;
+    const m = this.M.clone().invert().elements, t = Math.tan(FOV * Math.PI / 360), { W, H } = this;       // the eye is at m[12], m[13], m[14]
     return (x, y, out) => {
-      d.set((x / this.W * 2 - 1) * t * this.W / this.H, (1 - y / this.H * 2) * t, -1).transformDirection(inv);
-      const k = (z - eye.z) / (d.z || 1e-6); out[0] = eye.x + d.x * k; out[1] = eye.y + d.y * k; return out;
+      const u = (x / W * 2 - 1) * t * W / H, v = (1 - y / H * 2) * t, k = -m[14] / (m[2] * u + m[6] * v - m[10] || 1e-6);
+      out[0] = m[12] + (m[0] * u + m[4] * v - m[8]) * k; out[1] = m[13] + (m[1] * u + m[5] * v - m[9]) * k; return out;
     };
   }
 
@@ -117,15 +118,16 @@ export class Swap {
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
       const k = j * n + i, x = r.x + (i + 0.5) * r.w / n, y = r.y + (j + 0.5) * r.h / n;
       card(x, y, at); X[k] = at[0]; Y[k] = at[1];
-      let best = 0, bd = 1e9; mids.forEach((m, q) => { const d = Math.hypot(x - m.x, y - m.y) / m.s; if (d < bd) { bd = d; best = q; } });
+      let best = 0, bd = 1e9; if (mids.length > 1) for (let q = 0; q < mids.length; q++) { const m = mids[q], d = Math.hypot(x - m.x, y - m.y) / m.s; if (d < bd) { bd = d; best = q; } }
       mine[k] = best === which ? 1 : 0;            // friends in the photo keep their own hair
     }
     // hands held up in front of the face stay in front of the Meebit head too
     const hand = new Float32Array(N2); let hands = 0;
     for (let k = 0; k < N2; k++) {
+      if (!mine[k] || px.skin[k] <= 0.45) continue;
       const y = r.y + ((k / n | 0) + 0.5) * r.h / n;
       const up = step(CHIN + 0.5, CHIN + 3, Y[k]) * step(1, -1, (y - chin.y) / cm);
-      hand[k] = mine[k] ? step(0.45, 0.75, px.skin[k]) * up : 0;
+      hand[k] = step(0.45, 0.75, px.skin[k]) * up;
     }
     dropSpecks(hand, n, 12 * (cm * n / r.w) ** 2);          // a real hand is bigger than 12 square centimetres
     for (let k = 0; k < N2; k++) hands += hand[k];
@@ -139,11 +141,11 @@ export class Swap {
     const hole = new Uint8Array(N2);
     for (let k = 0; k < N2; k++) {
       if (!mine[k] || hand[k] > 0.5) continue;
-      const near = Math.hypot(X[k], (Y[k] - 1) * 0.9) < 19 && Y[k] > CHIN;
+      const a = X[k], b = (Y[k] - 1) * 0.9, near = a * a + b * b < 361 && Y[k] > CHIN, u = a / 8, v = (Y[k] - 1) / 10;
       if (Math.abs(X[k]) < 34 && Y[k] > -60 && Y[k] < 34 && px.hair[k] > 0.3) hole[k] = 1;
       else if (px.face[k] > 0.3 && Y[k] > CHIN - 4) hole[k] = 1;
       else if (near && (px.other[k] > 0.4 || (!hasHands && px.clothes[k] > 0.5))) hole[k] = 1;
-      else if (Math.hypot(X[k] / 8, (Y[k] - 1) / 10) < 1) hole[k] = 1;
+      else if (u * u + v * v < 1) hole[k] = 1;
     }
     // under long hair: guess where the shoulders run, so clothes are filled with clothes and the room with the room
     const body = new Float32Array(N2);
@@ -235,10 +237,11 @@ export class Swap {
 }
 
 /** Read the light off the face: which side is brighter, how strong, what colour, how bright the room is. */
-export function readLight(photo, face, M, longest = 640) {
-  const W = photo.width, H = photo.height, k = Math.min(1, longest / Math.max(W, H)), c = makeCanvas(W * k, H * k), g = c.getContext('2d', { willReadFrequently: true });
-  g.drawImage(photo, 0, 0, c.width, c.height);
-  const d = g.getImageData(0, 0, c.width, c.height).data, lin = v => (v / 255) ** 2.2;
+export const readLight = (photo, face, M) => lightIn(pixels(photo, 640), photo.width, photo.height, face, M);
+const LIN = Float64Array.from({ length: 256 }, (_, v) => (v / 255) ** 2.2), lin = v => LIN[v];
+/** The same from the pixels of a smaller copy; the face is in the measure of the W x H picture. */
+export function lightIn(c, W, H, face, M) {
+  const d = c.data, k = Math.max(c.width, c.height) / Math.max(W, H);
   const mid = new THREE.Vector3(0, -1, -4).applyMatrix4(M), v = new THREE.Vector3(), rows = [];
   const t = Math.tan(FOV * Math.PI / 360), depth = -new THREE.Vector3(0, 0, 4).applyMatrix4(M).z, cmPx = 2 * t * depth / H;     // cm per photo pixel at the face
   const centre = new THREE.Vector3((face.points[1].x / W * 2 - 1) * t * W / H * depth, (1 - face.points[1].y / H * 2) * t * depth, -depth);
@@ -254,9 +257,9 @@ export function readLight(photo, face, M, longest = 640) {
   const power = Math.hypot(f[1], f[2]) / avg;
   dir.normalize(); if (!Number.isFinite(dir.x) || dir.lengthSq() < 0.5) dir.set(-0.3, 0.6, 0.7);
   dir.z = Math.max(dir.z, 0.45); dir.y += 0.25; dir.normalize();       // light nearly always comes from a little above
-  let R = 0, G = 0, B = 0, n = 0, L = 0; const lum = [];
-  for (let i = 0; i < d.length; i += 16) { const r = lin(d[i]), gg = lin(d[i + 1]), b = lin(d[i + 2]); R += r; G += gg; B += b; n++; lum.push(r * 0.3 + gg * 0.59 + b * 0.11); }
-  lum.sort((a, b) => a - b); for (let i = lum.length * 0.1 | 0; i < lum.length * 0.9; i++) L += lum[i]; L /= lum.length * 0.8;
+  let R = 0, G = 0, B = 0, n = 0, L = 0; const lum = new Float64Array(Math.ceil(d.length / 16));
+  for (let i = 0; i < d.length; i += 16) { const r = lin(d[i]), gg = lin(d[i + 1]), b = lin(d[i + 2]); R += r; G += gg; B += b; lum[n++] = r * 0.3 + gg * 0.59 + b * 0.11; }
+  lum.sort(); for (let i = lum.length * 0.1 | 0; i < lum.length * 0.9; i++) L += lum[i]; L /= lum.length * 0.8;
   const m = (R + G + B) / 3, soft = x => clamp(1 + (x / m - 1) * 0.35, 0.86, 1.14);
   return { dir, side: clamp(power * 1.1, 0.15, 1), tint: [soft(R), soft(G), soft(B)], level: clamp((L / 0.2) ** 0.35, 0.62, 1.12) };
 }
