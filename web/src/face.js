@@ -3,36 +3,42 @@ import { resample, refine } from './masks.js';
 
 const at = p => new URL(p, import.meta.url).href;
 let files, landmarker, segmenter, mode = 'IMAGE';
+/** Which models have arrived. The first time, on a slow connection, that is what takes long, and the app says so. */
+export const arrived = { finder: false, sorter: false };
+const here = name => model => { arrived[name] = true; return model; };
 const load = () => (files ??= import('../vendor/mediapipe/vision_bundle.mjs').then(async v => ({ v, files: await v.FilesetResolver.forVisionTasks(at('../vendor/mediapipe')) })));
 
 // The heavy work happens in workers, next to the page. Where a browser can't do that, the page does it itself with these two.
 const getLandmarker = () => (landmarker ??= load().then(({ v, files }) => v.FaceLandmarker.createFromOptions(files, {
   baseOptions: { modelAssetPath: at('../models/face_landmarker.task'), delegate: 'CPU' },
   runningMode: 'IMAGE', numFaces: 6, outputFacialTransformationMatrixes: true,
-})).catch(e => { landmarker = files = undefined; throw e; }));
+})).then(here('finder')).catch(e => { landmarker = files = undefined; throw e; }));
 const getSegmenter = () => (segmenter ??= load().then(({ v, files }) => v.ImageSegmenter.createFromOptions(files, {
   baseOptions: { modelAssetPath: at('../models/selfie_multiclass_256x256.tflite'), delegate: 'CPU' },
   runningMode: 'IMAGE', outputConfidenceMasks: true, outputCategoryMask: false,
-})).catch(e => { segmenter = files = undefined; throw e; }));
+})).then(here('sorter')).catch(e => { segmenter = files = undefined; throw e; }));
 
 /** A worker that answers questions. After it breaks down, ask() refuses, and the page does the work. */
 class Helper {
-  constructor(file) { this.file = file; this.no = 0; this.answers = new Map(); }
+  constructor(file, model) { this.file = file; this.model = model; this.no = 0; this.answers = new Map(); }
   ask(msg, move = []) {
     if (this.worker === null) return Promise.reject(new Error(`no worker ${this.file}`));
     if (!this.worker) {
       const w = this.worker = new Worker(new URL(this.file, import.meta.url)), { answers } = this;
-      w.onmessage = ({ data: d }) => { const a = answers.get(d.id); answers.delete(d.id); if (d.error) a?.no(new Error(d.error)); else a?.ok(d); };
+      w.onmessage = ({ data: d }) => { const a = answers.get(d.id); answers.delete(d.id); if (d.error) a?.no(new Error(d.error)); else { arrived[this.model] = true; a?.ok(d); } };
       w.onerror = e => { this.worker = null; for (const a of answers.values()) a.no(new Error(e.message || this.file)); answers.clear(); };
     }
     return new Promise((ok, no) => { const id = ++this.no; this.answers.set(id, { ok, no }); this.worker.postMessage({ ...msg, id }, move); });
   }
   end() { this.worker?.terminate(); this.worker = null; for (const a of this.answers.values()) a.no(new Error('ended')); this.answers.clear(); }
 }
-const finder = new Helper('./find.js'), sorter = new Helper('./sort.js');
+const finder = new Helper('./find.js', 'finder'), sorter = new Helper('./sort.js', 'sorter');
 
-/** Start downloading the models early, so they are ready by the time the selfie is taken. */
-export const warmUp = () => Promise.all([finder.ask({ kind: 'warm' }).catch(getLandmarker), sorter.ask({ kind: 'warm' }).catch(getSegmenter)]);
+/**
+ * Start downloading the models early, so they are ready by the time the selfie is taken. One after the other: the live camera can start
+ * with the face finder alone (8 MB with its engine), which must not share a slow connection with the 16 MB for hair, skin and clothes.
+ */
+export const warmUp = () => finder.ask({ kind: 'warm' }).catch(getLandmarker).then(() => sorter.ask({ kind: 'warm' }).catch(getSegmenter));
 
 /** On the page: switch the face finder between single photos (up to 6 faces) and moving pictures (follows one face). */
 async function setMode(m) {
@@ -88,7 +94,7 @@ let chip;
 export async function quickFollower(frame, W, H, face, usual) {
   if (chip === null) return null;
   try {
-    if (!chip) { chip = new Helper('./find.js'); await chip.ask({ kind: 'warm', live: true, chip: true }); }
+    if (!chip) { chip = new Helper('./find.js', 'finder'); await chip.ask({ kind: 'warm', live: true, chip: true }); }
     const find = follow(chip); let a; for (let i = 0; i < 4; i++) a = await find(frame, W, H);
     if (a.face) {
       const tall = face.box.y1 - face.box.y0, off = a.face.points.reduce((s, p, i) => s + Math.hypot(p.x - face.points[i].x, p.y - face.points[i].y), 0) / a.face.points.length / tall;

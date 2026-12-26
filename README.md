@@ -50,6 +50,11 @@ head that was found in it, so the head never trails behind. The page itself only
 happen in workers, so buttons and picture keep moving. Slower phones adapt by themselves: the face finder moves to the
 graphics chip if that is quicker and agrees (tried out in a worker of its own), then the live picture gets smaller.
 
+What downloads when (`warmUp` in `face.js`): first the Meebit, then the face finder (8 MB with its engine), which is all the
+live camera needs, and only then the 16 MB model for hair, skin and clothes. Until that one is there the live view shows the
+head without hands in front of it or its shadow on the neck, and a photo waits for it. The screen then says
+"Still loading, first time only…".
+
 ## Privacy
 
 Photos and the live camera never leave the phone, and the camera is only on while its picture is on screen. All code and models are served from the app itself, and the page's security policy

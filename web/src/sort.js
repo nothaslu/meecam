@@ -37,7 +37,7 @@ async function live(d) {
   pad ??= new OffscreenCanvas(n, n).getContext('2d', { willReadFrequently: true });
   pad.drawImage(d.crop, 0, 0); d.crop.close();
   const px = pad.getImageData(0, 0, n, n);
-  const seg = await (quick ??= getQuick(px, n)), raw = run(seg, px, n);
+  const seg = await (quick ??= getQuick(px, n).catch(e => { quick = undefined; throw e; })), raw = run(seg, px, n);
   const [skin, clothes] = refine([raw[2], raw[4]], px.data, n, 3);
 
   // the same rules as for photos (swap.js, plan): skin above the chin that isn't the face is a hand held up in front of it

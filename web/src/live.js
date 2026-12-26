@@ -200,7 +200,7 @@ export class Live {
       const p = face.points, inv = new THREE.Matrix4().fromArray(face.matrix).invert().elements;
       const cm = Math.hypot(p[10].x - p[152].x, p[10].y - p[152].y) / 17.7 || 1;
       const a = await sortLive(await createImageBitmap(this.crop), { rect, W, H, inv: Array.from(inv), tan: TAN, chin: p[152].y, cm, low: CHIN });
-      if (!this.on || me !== this.turn || W !== this.canvas.width) return;
+      if (!this.on || me !== this.turn || W !== this.canvas.width || performance.now() - t0 > 4000) return;          // too old: the model was still on its way
       this.front.image.data.set(a.front); this.front.needsUpdate = true;
       const b = this.pad ??= new ImageData(SORT, SORT), d = b.data; for (let i = 0; i < d.length; i += 4) d[i + 3] = a.front[i + 1];
       this.body.getContext('2d').putImageData(b, 0, 0);

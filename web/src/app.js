@@ -1,5 +1,5 @@
 // MeeCam: take a photo, swap the head, save it.
-import { warmUp, findFaces, makeCanvas } from './face.js';
+import { warmUp, arrived, findFaces, makeCanvas } from './face.js';
 import { loadHead, LAST_TOKEN } from './meebit.js';
 import { Stage, Swap } from './swap.js';
 import { Live, canLive } from './live.js';
@@ -20,6 +20,8 @@ const booth = stage && new Booth(stage, $('turn'), () => head);
 const say = (t, wait = false) => { $('status').textContent = t || ''; $('status').toggleAttribute('data-wait', Boolean(t && wait)); };
 let hinting = 0;
 const hint = (t, ms = 3500) => { say(t); clearTimeout(hinting); hinting = setTimeout(() => { if ($('status').textContent === t) say(''); }, ms); };
+/** Say what is being done, and after a moment, if its model is still being downloaded, that this is what takes so long. */
+const doing = (t, model) => { say(t, true); setTimeout(() => { if (!arrived[model] && $('status').textContent === t) say('Still loading, first time only…', true); }, 1200); };
 const note = t => { $('note').textContent = t || ''; };
 /** Something went wrong: say so where the person is looking. */
 const trouble = t => { if (sheet.open) $('oops').textContent = t; else if (app.dataset.state === 'start') note(t); else hint(t, 6000); };
@@ -137,7 +139,7 @@ function broken(e, me, before) {
 
 /** Find the faces and swap one. mine: the face the live camera was following, so the same person gets the Meebit head. */
 async function lookAt(c, me, mine = null) {
-  say(mine ? 'Finishing your photo…' : 'Finding your face…', true); await breathe();
+  doing(mine ? 'Finishing your photo…' : 'Finding your face…', 'finder'); await breathe();
   let found = await findFaces(c);
   if (me !== turnNo) return;
   if (!found.length && mine) found = [mine];
@@ -152,7 +154,8 @@ async function lookAt(c, me, mine = null) {
 
 async function swapFace(me) {
   adjust({ size: 1, dx: 0, dy: 0 });
-  if (!app.dataset.held) { state('busy'); say('Swapping your head…', true); }
+  if (!app.dataset.held) state('busy');
+  doing(app.dataset.held ? 'Finishing your photo…' : 'Swapping your head…', 'sorter');
   await breathe();
   const s = await Swap.make(photo, faces, which, fill);
   if (me !== turnNo) return;
@@ -221,7 +224,7 @@ $('save').addEventListener('click', save);
 $('done').addEventListener('click', () => { say(''); state('result'); });
 
 // ---- the live camera ---------------------------------------------------------------------------
-const LOOKING = 'Put your face in the frame', STARTING = 'Starting the camera…';
+const LOOKING = 'Put your face in the frame', STARTING = 'Starting the camera…', ALLOW = 'Allow the camera to start';
 if (stage) live = new Live({
   stage, video: $('cam'), canvas: $('live'), head: () => head,
   onFace: yes => { $('shutter').disabled = !yes; app.toggleAttribute('data-lost', !yes); if (!yes) say(LOOKING); else if ($('status').textContent === LOOKING) say(''); },
@@ -239,13 +242,15 @@ function blocked(yes) {
 }
 const shape = () => { const v = $('cam'); if (app.dataset.state === 'live' && v.videoWidth) ratio(v.videoWidth / v.videoHeight); };
 for (const e of ['loadedmetadata', 'resize']) $('cam').addEventListener(e, shape);
+// the camera is on, but the face finder may still be on its way
+$('cam').addEventListener('loadedmetadata', () => { if (app.dataset.state === 'live' && [STARTING, ALLOW].includes($('status').textContent)) doing(STARTING, 'finder'); });
 async function openLive() {
   const me = ++turnNo, fresh = app.dataset.state === 'start';
   note(''); drop(); swap = null; $('shutter').disabled = true; came = 'live';
   if (fresh) ratio(innerWidth < innerHeight ? 3 / 4 : 4 / 3);
   $('live').width = $('live').height = 1;                          // not the last picture from before
   state('live'); say(STARTING, true);
-  setTimeout(() => { if (me === turnNo && $('status').textContent === STARTING && !live.stream) say('Allow the camera to start', true); }, 1500);
+  setTimeout(() => { if (me === turnNo && $('status').textContent === STARTING && !live.stream) say(ALLOW, true); }, 1500);
   try { if (await live.start() && me === turnNo) { app.dataset.lost = ''; say(LOOKING); blocked(false); } }
   catch (e) {
     if (me !== turnNo) return;
